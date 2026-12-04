@@ -66,19 +66,7 @@ public final class NavigationEngine: @unchecked Sendable {
 
         status = .navigating
 
-        if let firstStep = route.steps.first {
-            let ev = NavInstructionEvent(
-                stepIndex: 0,
-                instruction: firstStep.instruction,
-                streetName: firstStep.streetName,
-                maneuverType: firstStep.maneuverType,
-                exitNumber: firstStep.exitNumber,
-                distanceMeters: firstStep.distanceMeters,
-                timeSeconds: Int(firstStep.durationSeconds),
-                priority: 2
-            )
-            delegate?.navigationEngine(self, didReceiveEvent: .instruction(ev))
-        }
+        announceFirstStep(of: route)
 
         return true
     }
@@ -99,19 +87,23 @@ public final class NavigationEngine: @unchecked Sendable {
         )
         lastKnownSegmentIndex = snapped.segmentIndex
 
-        if snapped.crossTrackDistanceMeters > config.offRouteThresholdMeters {
+        // A poor fix wanders farther; give it room before calling it off-route.
+        let threshold = config.offRouteThresholdMeters + (rawPoint.accuracy > 15 ? 10 : 0)
+        if snapped.crossTrackDistanceMeters > threshold {
             displayPoint = rawPoint
             handleOffRoute(rawPoint, deviationMeters: snapped.crossTrackDistanceMeters)
             return
         }
 
         offRouteStartTime = nil
-        displayPoint = snapped.snappedPoint
+        // On the road only when actually on it; near the route but off the road (a car park)
+        // the driver sees the real position.
+        displayPoint = snapped.crossTrackDistanceMeters <= config.snapToRouteMeters ? snapped.snappedPoint : rawPoint
 
         updateStepProgression(snapped.snappedPoint)
 
         // Arrival detection
-        if let dest = route.polyline.last, snapped.snappedPoint.distance(to: dest) < 25.0 {
+        if let dest = route.polyline.last, snapped.snappedPoint.distance(to: dest) <= config.arrivalRadiusMeters {
             status = .arrived
             delegate?.navigationEngine(self, didReceiveEvent: .arrival(snapped.snappedPoint, telemetryCollector.cumulativeDistanceMeters))
             stopNavigation()
@@ -130,12 +122,17 @@ public final class NavigationEngine: @unchecked Sendable {
             distToManeuver = remainingDist
         }
 
+        // The route's own time, scaled to what is left (was a flat 40 km/h before 2026-12-04).
+        let remainingSeconds = route.totalDistanceMeters > 0 && route.totalDurationSeconds > 0
+            ? route.totalDurationSeconds * remainingDist / route.totalDistanceMeters
+            : remainingDist / 11.0
+
         let progress = NavProgressEvent(
             rawPosition: rawPoint,
-            snappedPosition: snapped.snappedPoint,
+            snappedPosition: displayPoint ?? snapped.snappedPoint,
             distanceToNextManeuverMeters: distToManeuver,
             remainingDistanceMeters: remainingDist,
-            remainingDurationSeconds: Int(remainingDist / 11.0),
+            remainingDurationSeconds: Int(remainingSeconds),
             currentSpeedKmh: rawPoint.speedKmh,
             currentStepIndex: currentStepIndex,
             progressFraction: fraction
@@ -143,7 +140,9 @@ public final class NavigationEngine: @unchecked Sendable {
         delegate?.navigationEngine(self, didReceiveEvent: .progress(progress))
 
         if let step = currentStep,
-           let instEvent = instructionScheduler.evaluate(currentStep: step, distanceToStepMeters: distToManeuver, speedKmh: rawPoint.speedKmh) {
+           let instEvent = instructionScheduler.evaluate(
+            currentStep: step, distanceToStepMeters: distToManeuver, speedKmh: rawPoint.speedKmh,
+            nextStep: currentStepIndex + 1 < route.steps.count ? route.steps[currentStepIndex + 1] : nil) {
             delegate?.navigationEngine(self, didReceiveEvent: .instruction(instEvent))
         }
 
@@ -158,7 +157,8 @@ public final class NavigationEngine: @unchecked Sendable {
     }
 
     private func handleOffRoute(_ rawPoint: NavPoint, deviationMeters: Double) {
-        let now = Date()
+        // GPS time, not the wall clock: a burst of buffered fixes does not count as seconds off-route.
+        let now = rawPoint.timestamp
         if offRouteStartTime == nil {
             offRouteStartTime = now
         }
@@ -181,17 +181,11 @@ public final class NavigationEngine: @unchecked Sendable {
             let target = NavPoint(latitude: step.lat, longitude: step.lng)
             if snappedPoint.distance(to: target) < 25.0 {
                 currentStepIndex += 1
+                // Already said as the tail of the previous announcement.
+                if instructionScheduler.isChained(currentStepIndex) { continue }
                 let nextStep = route.steps[currentStepIndex]
-                let ev = NavInstructionEvent(
-                    stepIndex: currentStepIndex,
-                    instruction: nextStep.instruction,
-                    streetName: nextStep.streetName,
-                    maneuverType: nextStep.maneuverType,
-                    exitNumber: nextStep.exitNumber,
-                    distanceMeters: nextStep.distanceMeters,
-                    timeSeconds: Int(nextStep.durationSeconds),
-                    priority: 2
-                )
+                let ev = NavInstructionEvent.forStep(nextStep, distanceMeters: nextStep.distanceMeters,
+                                                     timeSeconds: Int(nextStep.durationSeconds), priority: 2)
                 delegate?.navigationEngine(self, didReceiveEvent: .instruction(ev))
             } else {
                 break
@@ -207,12 +201,28 @@ public final class NavigationEngine: @unchecked Sendable {
         isRerouting = false
         status = .navigating
         instructionScheduler.reset()
+        cameraTracker.reset()
         delegate?.navigationEngine(self, didReceiveEvent: .rerouteSuccess(newRoute))
+        announceFirstStep(of: newRoute)
+    }
+
+    /// Lets the engine ask for a new route again after a failed attempt.
+    public func rerouteFailed() {
+        if status == .rerouting { status = .navigating }
+        isRerouting = false
+        offRouteStartTime = nil
+    }
+
+    private func announceFirstStep(of route: NavRoute) {
+        guard let first = route.steps.first else { return }
+        delegate?.navigationEngine(self, didReceiveEvent: .instruction(
+            .forStep(first, distanceMeters: first.distanceMeters, timeSeconds: Int(first.durationSeconds), priority: 2)))
     }
 
     public func stopNavigation() {
-        status = .idle
+        if status != .arrived { status = .idle }
         displayPoint = nil
+        isRerouting = false
         telemetryCollector.flush()
     }
 }

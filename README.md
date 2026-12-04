@@ -73,8 +73,21 @@ let fareConfig = NavFareConfig(
 )
 
 // 3. Start turn-by-turn navigation
-navController.startNavigation(route: activeRoute, fare: fareConfig)
+// Fetch the route from Siro Maps (up to 3 stops) and start guidance.
+// Leaving the route fetches a new one automatically, through the stops not reached yet.
+Task {
+    do {
+        try await navController.navigate(from: origin, to: destination, waypoints: [stop], fare: fareConfig)
+    } catch let e as NavRouteError {
+        // e.code: ERR_UNAUTHORIZED_API_KEY, ERR_OUT_OF_COVERAGE, ERR_ROUTE_TIMEOUT, ERR_NETWORK ...
+        // e.message is Arabic and safe to show to the driver.
+    }
+}
 ```
+
+Routes come only from Siro Maps. Version 0.1 routed on the public OSRM demo server; that is gone,
+and errors surface as `NavRouteError`. The sample app reads its key from the `SIRO_API_KEY`
+environment variable of the scheme (or `SiroApiKey` in Info.plist), never from the repository.
 
 ### 2. Embed Drop-in Navigation View (`SiroNavView`)
 

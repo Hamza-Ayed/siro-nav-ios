@@ -1,3 +1,5 @@
+// The sample is an iOS app; on macOS (swift test) the target builds as a stub.
+#if os(iOS)
 import UIKit
 import WebKit
 import CoreLocation
@@ -59,7 +61,9 @@ class ViewController: UIViewController, SiroNavListener, WKScriptMessageHandler,
         setupHUD()
         setupLaunchScreenUI()
 
-        let config = NavConfig(apiKey: "siro_live_eval_ios_key")
+        // A fake key here made Siro answer 401; 0.1 never asked Siro anyway (it routed on public OSRM).
+        // Set SIRO_API_KEY in the scheme's environment, or SiroApiKey in Info.plist (not committed).
+        let config = NavConfig(apiKey: Self.apiKey)
         navController = SiroNavController(config: config)
         navController.listener = self
 
@@ -68,9 +72,18 @@ class ViewController: UIViewController, SiroNavListener, WKScriptMessageHandler,
         }
     }
 
+    static var apiKey: String {
+        ProcessInfo.processInfo.environment["SIRO_API_KEY"]
+            ?? Bundle.main.object(forInfoDictionaryKey: "SiroApiKey") as? String ?? ""
+    }
+
     private func setupMapWebView() {
         let contentController = WKUserContentController()
         contentController.add(self, name: "siroNavBridge")
+        // Place layers on tiles.intaleqapp.com need the key (a WebView is a browser to the tile gate).
+        let keyJson = (try? String(data: JSONSerialization.data(withJSONObject: [Self.apiKey]), encoding: .utf8)) ?? "[\"\"]"
+        contentController.addUserScript(WKUserScript(source: "window.SIRO_KEY = \(keyJson)[0];",
+                                                     injectionTime: .atDocumentStart, forMainFrameOnly: true))
 
         let config = WKWebViewConfiguration()
         config.preferences.javaScriptEnabled = true
@@ -134,7 +147,13 @@ class ViewController: UIViewController, SiroNavListener, WKScriptMessageHandler,
                     zoom: 18.2,
                     pitch: 50.0,
                     bearing: 0,
-                    attributionControl: false
+                    attributionControl: false,
+                    transformRequest: function (url) {
+                        if (window.SIRO_KEY && /^https:\\/\\/[^\\/]*intaleqapp\\.com\\//.test(url) && url.indexOf('key=') < 0) {
+                            return { url: url + (url.indexOf('?') < 0 ? '?' : '&') + 'key=' + encodeURIComponent(window.SIRO_KEY) };
+                        }
+                        return { url: url };
+                    }
                 });
 
                 var vehicleMarker = null;
@@ -341,8 +360,10 @@ class ViewController: UIViewController, SiroNavListener, WKScriptMessageHandler,
 
         Task {
             do {
-                let routingClient = RoutingClient(config: self.navController.config)
-                let route = try await routingClient.getRoute(origin: origin, destination: destination, locale: "ar")
+                // Siro routing; reroutes happen inside the controller.
+                let fare = NavFareConfig(baseFare: 0.50, perKilometer: 0.35, perWaitingMinute: 0.05,
+                                         currency: "JOD", waitingSpeedKmh: 5.0)
+                let route = try await self.navController.navigate(from: origin, to: destination, fare: fare)
 
                 await MainActor.run {
                     self.titleLabel.isHidden = true
@@ -350,27 +371,7 @@ class ViewController: UIViewController, SiroNavListener, WKScriptMessageHandler,
                     self.startButton.isHidden = true
                     self.navView.isHidden = false
 
-                    // Custom Fare Config: Base fare 0.50, Per KM 0.35, Per min waiting 0.05, JOD currency
-                    let fare = NavFareConfig(
-                        baseFare: 0.50,
-                        perKilometer: 0.35,
-                        perWaitingMinute: 0.05,
-                        currency: "JOD",
-                        waitingSpeedKmh: 5.0
-                    )
-
-                    _ = self.navController.startNavigation(route: route, fare: fare)
-
-                    // Draw route polyline in webview
-                    var coords: [[Double]] = []
-                    for pt in route.polyline {
-                        coords.append([pt.longitude, pt.latitude])
-                    }
-                    if let data = try? JSONSerialization.data(withJSONObject: coords),
-                       let jsonStr = String(data: data, encoding: .utf8) {
-                        self.cachedRouteCoordsJson = jsonStr
-                        self.webView.evaluateJavaScript("setRoute('\(jsonStr)');")
-                    }
+                    self.drawRoute(route)
 
                     // Start Route Simulation
                     let simulator = NavRouteSimulator(route: route, speedKmh: 45.0)
@@ -448,6 +449,17 @@ class ViewController: UIViewController, SiroNavListener, WKScriptMessageHandler,
         }
     }
 
+    func onRerouted(_ route: NavRoute) { drawRoute(route) }
+
+    private func drawRoute(_ route: NavRoute) {
+        let coords = route.polyline.map { [$0.longitude, $0.latitude] }
+        if let data = try? JSONSerialization.data(withJSONObject: coords),
+           let jsonStr = String(data: data, encoding: .utf8) {
+            cachedRouteCoordsJson = jsonStr
+            webView.evaluateJavaScript("setRoute('\(jsonStr)');")
+        }
+    }
+
     func onSpeedExceeded(currentSpeed: Double, speedLimit: Double) {}
     func onCameraApproaching(camera: SpeedCamera, distance: Double) {}
     func onTripArrived(totals: NavTripTotals) {}
@@ -479,3 +491,10 @@ class ViewController: UIViewController, SiroNavListener, WKScriptMessageHandler,
         }
     }
 }
+
+#else
+@main
+enum SampleAppMacStub {
+    static func main() { print("SiroNav SampleApp runs on iOS only.") }
+}
+#endif

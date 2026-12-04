@@ -4,3 +4,6 @@ build/
 .idea/
 local.properties
 .DS_Store
+.build/
+.swiftpm/
+DerivedData/

@@ -3,187 +3,176 @@ import AVFoundation
 
 public struct VoicePrompt: Codable, Sendable {
     public let file: String
-    public let text: String
-    public let category: String
-    public let priority: Int
+    public let text: String?
+    public let category: String?
+    public let priority: Int?
 }
 
 public struct VoiceManifest: Codable, Sendable {
-    public let version: String
-    public let language: String
-    public let voiceName: String?
     public let prompts: [String: VoicePrompt]
-
-    enum CodingKeys: String, CodingKey {
-        case version, language, prompts
-        case voiceName = "voice_name"
-    }
 }
 
+/// id -> clip map from `audio/<gender>/manifest.json` in the package bundle. The female pack falls
+/// back to the male one for clips it lacks. Same packs as siro_nav for Flutter (247 clips each).
 public final class NavVoiceCatalog: @unchecked Sendable {
-    public static let shared = NavVoiceCatalog()
-    private var prompts: [String: VoicePrompt] = [:]
+    /// Male pack, kept for callers of 0.1.
+    public static let shared = NavVoiceCatalog(gender: .male)
 
-    private init() {
-        loadManifest()
+    public let gender: NavVoiceGender
+    private let primary: [String: VoicePrompt]
+    private let fallback: [String: VoicePrompt]
+
+    public init(gender: NavVoiceGender = .female) {
+        self.gender = gender
+        primary = NavVoiceCatalog.load(gender)
+        fallback = gender == .female ? NavVoiceCatalog.load(.male) : [:]
     }
 
-    private func loadManifest() {
-        guard let url = Bundle.module.url(forResource: "manifest", withExtension: "json", subdirectory: "Resources/audio/ar") ??
-                        Bundle.module.url(forResource: "manifest", withExtension: "json") else {
-            return
-        }
-
-        do {
-            let data = try Data(contentsOf: url)
-            let manifest = try JSONDecoder().decode(VoiceManifest.self, from: data)
-            self.prompts = manifest.prompts
-        } catch {
-            print("[NavVoiceCatalog] Failed to load voice manifest: \(error)")
-        }
+    private static func load(_ g: NavVoiceGender) -> [String: VoicePrompt] {
+        guard let url = Bundle.module.url(forResource: "manifest", withExtension: "json", subdirectory: "audio/\(g.rawValue)"),
+              let data = try? Data(contentsOf: url),
+              let manifest = try? JSONDecoder().decode(VoiceManifest.self, from: data) else { return [:] }
+        return manifest.prompts
     }
 
-    public func getPrompt(_ id: String) -> VoicePrompt? {
-        return prompts[id]
-    }
+    public func getPrompt(_ id: String) -> VoicePrompt? { primary[id] ?? fallback[id] }
+    public func hasPrompt(_ id: String) -> Bool { getPrompt(id) != nil }
+    public var count: Int { primary.count }
 
-    public var count: Int {
-        return prompts.count
-    }
-}
-
-public final class NavVoiceEngine: @unchecked Sendable {
-    public var isMuted: Bool = false
-    private var audioPlayer: AVAudioPlayer?
-    private var lastPlayedPromptId: String?
-
-    public init() {}
-
-    public func resolvePromptId(
-        maneuverType: Int,
-        distanceMeters: Double,
-        priority: Int = 2,
-        exitNumber: Int? = nil
-    ) -> String? {
-        // Immediate turn (<= 35m)
-        if distanceMeters <= 35.0 || priority == 0 {
-            return resolveImmediatePrompt(maneuverType: maneuverType, exitNumber: exitNumber)
-        }
-
-        // Quantized distance bins matching studio audio library
-        if distanceMeters >= 35.0 && distanceMeters <= 65.0 {
-            switch maneuverType {
-            case 1, 2, 3: return "after_50m_turn_right"
-            case -1, -2, -3: return "after_50m_turn_left"
-            case 6, -6: return "after_50m_roundabout"
-            default: return nil
-            }
-        }
-
-        if distanceMeters > 65.0 && distanceMeters <= 130.0 {
-            switch maneuverType {
-            case 1, 2, 3: return "after_100m_turn_right"
-            case -1, -2, -3: return "after_100m_turn_left"
-            case 8, -8, -98: return "after_100m_u_turn"
-            default: return nil
-            }
-        }
-
-        if distanceMeters > 130.0 && distanceMeters <= 180.0 {
-            switch maneuverType {
-            case 1, 2, 3: return "after_150m_turn_right"
-            case -1, -2, -3: return "after_150m_turn_left"
-            default: return nil
-            }
-        }
-
-        if distanceMeters > 180.0 && distanceMeters <= 235.0 {
-            switch maneuverType {
-            case 1, 2, 3: return "after_200m_turn_right"
-            case -1, -2, -3: return "after_200m_turn_left"
-            default: return nil
-            }
-        }
-
-        if distanceMeters > 235.0 && distanceMeters <= 350.0 {
-            switch maneuverType {
-            case 1, 2, 3: return "after_300m_turn_right"
-            case -1, -2, -3: return "after_300m_turn_left"
-            case 6, -6: return "after_300m_roundabout"
-            default: return nil
-            }
-        }
-
-        if distanceMeters > 350.0 && distanceMeters <= 650.0 {
-            switch maneuverType {
-            case 1, 2, 3: return "after_500m_turn_right"
-            case -1, -2, -3: return "after_500m_turn_left"
-            case 6, -6: return "after_500m_roundabout"
-            case 4, 5: return "after_500m_exit"
-            default: return nil
-            }
-        }
-
-        if distanceMeters > 650.0 && distanceMeters <= 1200.0 {
-            switch maneuverType {
-            case 1, 2, 3: return "after_1km_turn_right"
-            case -1, -2, -3: return "after_1km_turn_left"
-            case 4, 5: return "after_1km_exit"
-            default: return nil
-            }
-        }
-
+    /// File URL of the clip, or nil when neither pack has it.
+    public func url(for id: String) -> URL? {
+        if let p = primary[id] { return fileURL(p.file, gender) }
+        if let p = fallback[id] { return fileURL(p.file, .male) }
         return nil
     }
 
-    private func resolveImmediatePrompt(maneuverType: Int, exitNumber: Int?) -> String {
-        switch maneuverType {
-        case 1, 2, 3: return "turn_right_now"
-        case -1, -2, -3: return "turn_left_now"
-        case 8, -8, -98: return "u_turn_now"
-        case 4, 5: return "take_exit_now"
-        case 6, -6:
-            if let exit = exitNumber, exit >= 1 && exit <= 6 {
-                return "roundabout_exit_\(exit)"
-            } else {
-                return "enter_roundabout_now"
-            }
-        default: return "straight_through_intersection"
+    private func fileURL(_ file: String, _ g: NavVoiceGender) -> URL? {
+        let name = (file as NSString).deletingPathExtension
+        let ext = (file as NSString).pathExtension
+        return Bundle.module.url(forResource: name, withExtension: ext.isEmpty ? "mp3" : ext, subdirectory: "audio/\(g.rawValue)")
+    }
+}
+
+/// Speaks navigation events with the recorded Arabic clips.
+///
+/// Instructions use the same clip choice as siro_nav for Flutter (distance bins, tunnels and
+/// bridges, roundabout exits, "ثم ..." chains). A more urgent announcement (lower priority number)
+/// cuts a less urgent one; a less urgent one is dropped while a more urgent one plays.
+///
+/// Before 2026-12-04 several ids had no clip (start_route, slow_down, fixed_radar_warning,
+/// arrived_destination, rerouting_notice), so cameras, overspeed, rerouting and arrival were silent,
+/// and the packaged clips were flattened so only one voice could ship.
+public final class NavVoiceEngine: NSObject, AVAudioPlayerDelegate, @unchecked Sendable {
+    public var isMuted: Bool = false {
+        didSet { if isMuted { stop() } }
+    }
+    public private(set) var catalog: NavVoiceCatalog
+
+    private var player: AVAudioPlayer?
+    private var queue: [URL] = []
+    private var playingPriority = Int.max
+
+    public init(gender: NavVoiceGender = .female) {
+        catalog = NavVoiceCatalog(gender: gender)
+        super.init()
+    }
+
+    public func setGender(_ gender: NavVoiceGender) {
+        catalog = NavVoiceCatalog(gender: gender)
+    }
+
+    /// Clip ids for an instruction, lead clip first. Empty when nothing should be said.
+    public func clips(for i: NavInstructionEvent) -> [String] {
+        guard let lead = SiroNavVoiceClips.resolveClipId(
+            maneuverSign: i.maneuverType, distanceMeters: i.distanceMeters, priority: i.priority,
+            exitNumber: i.exitNumber, envNext: i.envNext, envVariant: i.envVariant) else { return [] }
+        var ids = [lead]
+        if let f = i.followUpManeuverType,
+           let chain = SiroNavVoiceClips.chainClipId(
+            maneuverSign: f, exitNumber: i.followUpExitNumber, envNext: i.followUpEnvNext,
+            envVariant: i.followUpEnvVariant, hasClip: { self.catalog.hasPrompt($0) }) {
+            ids.append(chain)
+        }
+        return ids
+    }
+
+    /// Clip ids and priority for any event, or nil when it is not spoken.
+    public func clips(for event: NavEvent) -> (ids: [String], priority: Int)? {
+        switch event {
+        case .instruction(let i):
+            let ids = clips(for: i)
+            return ids.isEmpty ? nil : (ids, i.priority)
+        case .cameraWarning(let cam, _):
+            let limit = Int(cam.speedLimitKmh)
+            let id = limit > 0 && catalog.hasPrompt("camera_speed_\(limit)") ? "camera_speed_\(limit)" : "camera_ahead"
+            return ([id], 1)
+        case .speedLimitExceeded: return (["speed_warning"], 1)
+        case .rerouteTriggered: return (["rerouting"], 3)
+        case .rerouteSuccess: return (["route_updated"], 3)
+        case .arrival: return (["arrived_successfully"], 0)
+        default: return nil
         }
     }
 
+    public func handle(_ event: NavEvent) {
+        guard let c = clips(for: event) else { return }
+        play(c.ids, priority: c.priority)
+    }
+
+    /// Kept for callers of 0.1.
     public func handleInstruction(maneuverType: Int, distanceMeters: Double, priority: Int = 2, exitNumber: Int? = nil) {
-        guard let promptId = resolvePromptId(
-            maneuverType: maneuverType,
-            distanceMeters: distanceMeters,
-            priority: priority,
-            exitNumber: exitNumber
-        ) else { return }
-
-        if promptId != lastPlayedPromptId {
-            lastPlayedPromptId = promptId
-            playPrompt(id: promptId)
-        }
+        handle(.instruction(NavInstructionEvent(stepIndex: -1, instruction: "", maneuverType: maneuverType,
+                                                exitNumber: exitNumber, distanceMeters: distanceMeters, priority: priority)))
     }
 
-    public func playPrompt(id: String) {
-        guard !isMuted else { return }
-        guard let prompt = NavVoiceCatalog.shared.getPrompt(id) else { return }
+    /// Clip for a maneuver at a distance (0.1 API).
+    public func resolvePromptId(maneuverType: Int, distanceMeters: Double, priority: Int = 2, exitNumber: Int? = nil) -> String? {
+        SiroNavVoiceClips.resolveClipId(maneuverSign: maneuverType, distanceMeters: distanceMeters,
+                                        priority: priority, exitNumber: exitNumber)
+    }
 
-        let fileName = prompt.file.replacingOccurrences(of: ".mp3", with: "")
-        if let url = Bundle.module.url(forResource: fileName, withExtension: "mp3", subdirectory: "Resources/audio/ar") ??
-                     Bundle.module.url(forResource: fileName, withExtension: "mp3") {
+    public func playPrompt(id: String) { play([id], priority: 2) }
+
+    public func play(_ ids: [String], priority: Int) {
+        guard !isMuted else { return }
+        let urls = ids.compactMap { catalog.url(for: $0) }
+        guard !urls.isEmpty else { return }
+        if player?.isPlaying == true && priority > playingPriority { return }
+        player?.stop()
+        player = nil
+        queue = urls
+        playingPriority = priority
+        #if os(iOS)
+        try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .voicePrompt, options: [.duckOthers, .interruptSpokenAudioAndMixWithOthers])
+        try? AVAudioSession.sharedInstance().setActive(true)
+        #endif
+        playNext()
+    }
+
+    private func playNext() {
+        guard !queue.isEmpty else {
+            playingPriority = Int.max
             #if os(iOS)
-            try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .spokenAudio, options: [.duckOthers])
-            try? AVAudioSession.sharedInstance().setActive(true)
+            try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
             #endif
-            audioPlayer = try? AVAudioPlayer(contentsOf: url)
-            audioPlayer?.play()
+            return
         }
+        let url = queue.removeFirst()
+        guard let p = try? AVAudioPlayer(contentsOf: url) else { return playNext() }
+        p.delegate = self
+        player = p
+        p.play()
+    }
+
+    public func audioPlayerDidFinishPlaying(_ player: AVAudioPlayer, successfully flag: Bool) {
+        guard player === self.player else { return }
+        playNext()
     }
 
     public func stop() {
-        audioPlayer?.stop()
-        audioPlayer = nil
+        queue = []
+        playingPriority = Int.max
+        player?.stop()
+        player = nil
     }
 }
