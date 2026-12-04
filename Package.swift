@@ -19,8 +19,10 @@ let package = Package(
             name: "SiroNav",
             dependencies: [],
             path: "Sources/SiroNav",
+            // copy keeps audio/ar and audio/ar_female apart (process flattened them; both packs share file names)
             resources: [
-                .process("Resources")
+                .copy("Resources/audio"),
+                .process("Resources/map_icons")
             ]
         ),
         .executableTarget(
@@ -31,7 +33,8 @@ let package = Package(
         .testTarget(
             name: "SiroNavTests",
             dependencies: ["SiroNav"],
-            path: "Tests/SiroNavTests"
+            path: "Tests/SiroNavTests",
+            resources: [.copy("Fixtures")]
         )
     ]
 )

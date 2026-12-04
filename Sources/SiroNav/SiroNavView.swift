@@ -233,7 +233,19 @@ public final class SiroNavView: UIView {
         } else {
             streetLabel.isHidden = true
         }
-        maneuverLabel.text = instruction.maneuverType == 1 ? "↱" : (instruction.maneuverType == -1 ? "↰" : "↑")
+        // GraphHopper signs from Siro (before 2026-12-04 only ±1 had an arrow).
+        switch instruction.maneuverType {
+        case 1: maneuverLabel.text = "↗"
+        case -1: maneuverLabel.text = "↖"
+        case 2, 3: maneuverLabel.text = "↱"
+        case -2, -3: maneuverLabel.text = "↰"
+        case 7: maneuverLabel.text = "⇗"
+        case -7: maneuverLabel.text = "⇖"
+        case 8, -8, -98: maneuverLabel.text = "⮌"
+        case 6, -6: maneuverLabel.text = "⟳"
+        case 4: maneuverLabel.text = "⚑"
+        default: maneuverLabel.text = "↑"
+        }
     }
 
     public func updateProgress(_ progress: NavProgressEvent, totals: NavTripTotals? = nil, startTime: Date? = nil) {

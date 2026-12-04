@@ -61,29 +61,84 @@ public struct NavPoint: Codable, Equatable, Sendable {
     }
 }
 
+/// Kind of vehicle: sets the routing profile and the GPS distances (same values as siro_nav for Flutter).
+public enum NavVehicle: String, Sendable {
+    case car, motorcycle, bicycle, walking
+
+    public var routingProfile: String {
+        switch self {
+        case .car, .motorcycle: return "car"
+        case .bicycle: return "bike"
+        case .walking: return "foot"
+        }
+    }
+
+    /// Within this distance the vehicle is drawn on the road; farther, at its real GPS position.
+    public var snapToRouteMeters: Double {
+        switch self { case .car: return 20; case .motorcycle: return 15; case .bicycle: return 12; case .walking: return 10 }
+    }
+
+    /// Farther than this from the route, for the debounce time, requests a new route.
+    public var offRouteThresholdMeters: Double {
+        switch self { case .car: return 55; case .motorcycle: return 50; case .bicycle: return 40; case .walking: return 35 }
+    }
+}
+
+public enum NavVoiceGender: String, Sendable {
+    case male = "ar"
+    case female = "ar_female"
+}
+
 /// Navigation configuration for API access and thresholds.
 public struct NavConfig: Equatable, Sendable {
     public let apiKey: String
+    /// Siro Maps API base, ending in /api.
     public let baseUrl: String
+    public let vehicle: NavVehicle
     public let offRouteThresholdMeters: Double
+    public let snapToRouteMeters: Double
     public let offRouteDebounceSeconds: Int
     public let overspeedToleranceKmh: Double
+    public let arrivalRadiusMeters: Double
+    public let language: String
+    public let voiceGender: NavVoiceGender
     public let telemetryBatchSize: Int
 
     public init(
         apiKey: String,
         baseUrl: String = "https://map-saas.intaleqapp.com/api",
-        offRouteThresholdMeters: Double = 30.0,
-        offRouteDebounceSeconds: Int = 3,
+        vehicle: NavVehicle = .car,
+        offRouteThresholdMeters: Double? = nil,
+        snapToRouteMeters: Double? = nil,
+        offRouteDebounceSeconds: Int = 2,
         overspeedToleranceKmh: Double = 5.0,
+        arrivalRadiusMeters: Double = 20.0,
+        language: String = "ar",
+        voiceGender: NavVoiceGender = .female,
         telemetryBatchSize: Int = 10
     ) {
         self.apiKey = apiKey
         self.baseUrl = baseUrl
-        self.offRouteThresholdMeters = offRouteThresholdMeters
+        self.vehicle = vehicle
+        self.offRouteThresholdMeters = offRouteThresholdMeters ?? vehicle.offRouteThresholdMeters
+        self.snapToRouteMeters = snapToRouteMeters ?? vehicle.snapToRouteMeters
         self.offRouteDebounceSeconds = offRouteDebounceSeconds
         self.overspeedToleranceKmh = overspeedToleranceKmh
+        self.arrivalRadiusMeters = arrivalRadiusMeters
+        self.language = language
+        self.voiceGender = voiceGender
         self.telemetryBatchSize = telemetryBatchSize
+    }
+}
+
+/// One lane before a maneuver, left to right. `valid` lanes lead to the maneuver.
+public struct NavLane: Codable, Equatable, Sendable {
+    public let indications: [String]
+    public let valid: Bool
+
+    public init(indications: [String], valid: Bool) {
+        self.indications = indications
+        self.valid = valid
     }
 }
 
@@ -99,6 +154,12 @@ public struct NavStep: Codable, Equatable, Sendable {
     public let lat: Double
     public let lng: Double
     public let coordinateInterval: [Int]
+    /// `tunnel` or `bridge` when this maneuver leads into one.
+    public let envNext: String?
+    /// `kobri` where a bridge is called "كوبري" (Egypt, Saudi Arabia).
+    public let envVariant: String?
+    public let lanes: [NavLane]?
+    public let laneHint: String?
 
     public init(
         index: Int,
@@ -110,7 +171,11 @@ public struct NavStep: Codable, Equatable, Sendable {
         durationSeconds: Double = 0.0,
         lat: Double = 0.0,
         lng: Double = 0.0,
-        coordinateInterval: [Int] = [0, 0]
+        coordinateInterval: [Int] = [0, 0],
+        envNext: String? = nil,
+        envVariant: String? = nil,
+        lanes: [NavLane]? = nil,
+        laneHint: String? = nil
     ) {
         self.index = index
         self.instruction = instruction
@@ -122,21 +187,27 @@ public struct NavStep: Codable, Equatable, Sendable {
         self.lat = lat
         self.lng = lng
         self.coordinateInterval = coordinateInterval
+        self.envNext = envNext
+        self.envVariant = envVariant
+        self.lanes = lanes
+        self.laneHint = laneHint
     }
 }
 
-/// Fixed or mobile speed enforcement camera on the route.
+/// Speed camera on the route. `speedLimitKmh` 0 means unknown: announced, never flagged as overspeed.
 public struct SpeedCamera: Codable, Equatable, Sendable {
     public let id: String
     public let speedLimitKmh: Double
     public let lat: Double
     public let lng: Double
+    public let alertDistanceMeters: Double
 
-    public init(id: String, speedLimitKmh: Double, lat: Double, lng: Double) {
+    public init(id: String, speedLimitKmh: Double, lat: Double, lng: Double, alertDistanceMeters: Double = 300) {
         self.id = id
         self.speedLimitKmh = speedLimitKmh
         self.lat = lat
         self.lng = lng
+        self.alertDistanceMeters = alertDistanceMeters
     }
 }
 
